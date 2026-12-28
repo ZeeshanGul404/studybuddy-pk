@@ -137,6 +137,74 @@ test("long notes summary covers beginning, middle and end thirds", () => {
   assert.deepEqual(idx, [...idx].sort((a, b) => a - b));
 });
 
+test("bullet-list notes without full stops are accepted", () => {
+  const bullets = [
+    "- Photosynthesis makes food in green leaves using sunlight and water",
+    "- Chlorophyll pigment absorbs sunlight inside chloroplasts of leaves",
+    "- Carbon dioxide enters leaves through tiny pores called stomata",
+    "- Roots absorb water from soil and xylem carries water upward",
+    "- Glucose sugar stores energy produced during photosynthesis process",
+    "- Oxygen gas is released into air as a useful by product",
+    "- Light intensity affects the rate of photosynthesis in plants",
+    "- Temperature changes enzyme activity and photosynthesis speed greatly",
+    "- Farmers use greenhouses to increase crop yield and growth",
+    "- Photosynthesis maintains oxygen balance in the atmosphere always",
+  ].join("\n");
+  assert.ok(wordCount(bullets) >= 70, `${wordCount(bullets)}`);
+  assert.equal(validateText(bullets).error, undefined);
+  const s = splitSentences(bullets);
+  assert.equal(s.length, 10, s.join(" | "));
+  assert.ok(s.every((x) => !x.startsWith("-")));
+  const pack = buildStudyPack(bullets, seeded(11));
+  assert.ok(pack.summary.length >= 3);
+  assert.ok(pack.quiz.length >= 3, `quiz ${pack.quiz.length}`);
+});
+
+test("Urdu script notes with Urdu full stop are accepted", () => {
+  const urdu =
+    "ضیائی تالیف وہ عمل ہے جس میں سبز پودے سورج کی روشنی سے خوراک بناتے ہیں۔ کلوروفل سبز رنگ کا مادہ ہے جو پتوں میں پایا جاتا ہے۔ کاربن ڈائی آکسائیڈ ہوا سے پتوں کے چھوٹے سوراخوں کے ذریعے داخل ہوتی ہے۔ جڑیں مٹی سے پانی جذب کرتی ہیں اور تنا پانی کو پتوں تک پہنچاتا ہے۔ گلوکوز توانائی ذخیرہ کرنے والی شکر ہے جو پودے کی نشوونما میں مدد دیتی ہے۔ آکسیجن اس عمل کے نتیجے میں ہوا میں خارج ہوتی ہے؟ جی ہاں آکسیجن انسانوں اور جانوروں کی سانس کے لیے ضروری ہے۔";
+  assert.ok(wordCount(urdu) >= 40, `${wordCount(urdu)}`);
+  assert.equal(validateText(urdu).error, undefined, validateText(urdu).error);
+  const s = splitSentences(urdu);
+  assert.ok(s.length >= 6, s.join(" | "));
+  const pack = buildStudyPack(urdu, seeded(5));
+  assert.ok(pack.summary.length >= 3);
+  assert.ok(pack.summary.every((x) => /[\u0600-\u06FF]/.test(x)));
+  // quiz from Urdu words if feasible; must not crash and answers must be valid
+  for (const q of pack.quiz) {
+    assert.equal((q.question.match(/______/g) ?? []).length, 1, q.question);
+    assert.equal(q.options[q.answerIndex], q.term);
+  }
+});
+
+test("repeated sentence is deduped in summary and quiz stems", () => {
+  const sentence =
+    "Photosynthesis converts sunlight water and carbon dioxide into glucose and oxygen inside green leaves.";
+  const text = Array(20).fill(sentence).join(" ");
+  const summary = summarize(text, 5);
+  assert.equal(summary.length, 1, summary.join(" | "));
+  const quiz = makeQuiz(text, 8, seeded(9));
+  const stems = quiz.map((q) => q.question.toLowerCase());
+  assert.equal(new Set(stems).size, stems.length);
+  assert.ok(quiz.length <= 1, `quiz ${quiz.length}`);
+});
+
+test("emoji and HTML paste splits into single sentences", () => {
+  const messy =
+    "🌿 <p><b>Photosynthesis</b> makes food in green leaves using sunlight.</p> 😀 Chlorophyll absorbs sunlight inside chloroplasts &amp; gives leaves green colour. <div>Carbon dioxide enters through stomata in the leaf surface.</div> 🌱 Roots absorb water from soil for the plant. Oxygen is released into the air during photosynthesis. Glucose stores energy for plant growth and development.";
+  const s = splitSentences(messy);
+  assert.ok(s.length >= 5, s.join(" | "));
+  for (const x of s) {
+    assert.ok(!/<[^>]+>/.test(x), x);
+    assert.ok(!/🌿|😀|🌱/.test(x), x);
+    // single sentence: no internal sentence terminator followed by capital
+    assert.ok(!/[.!?]\s+[A-Z]/.test(x), x);
+  }
+  assert.equal(validateText(messy).error, undefined, validateText(messy).error);
+  const pack = buildStudyPack(messy, seeded(13));
+  assert.ok(pack.summary.length >= 3);
+});
+
 test("revisionPlan adapts to days left", () => {
   assert.ok(revisionPlan(0)[0].includes("today"));
   assert.ok(revisionPlan(2).length >= 3);
