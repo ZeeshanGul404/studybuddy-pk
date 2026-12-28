@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   SAMPLES,
   buildStudyPack,
@@ -93,6 +93,8 @@ interface SavedNote {
 
 const LS_KEY = "studybuddy-pk-notes";
 const LS_EXAM = "studybuddy-pk-exam";
+const LS_DRAFT = "studybuddy-pk-draft";
+const MAX_TITLE = 80;
 
 export default function Home() {
   const [lang, setLang] = useState<Lang>("en");
@@ -105,6 +107,8 @@ export default function Home() {
   const [tab, setTab] = useState<Tab>("summary");
   const [library, setLibrary] = useState<SavedNote[]>([]);
   const [justSaved, setJustSaved] = useState(false);
+  const [saveMsg, setSaveMsg] = useState("");
+  const hydrated = useRef(false);
   const [examDate, setExamDate] = useState("");
   const [answers, setAnswers] = useState<Record<number, number>>({});
   const [flipped, setFlipped] = useState<Record<number, boolean>>({});
@@ -115,10 +119,29 @@ export default function Home() {
       if (raw) setLibrary(JSON.parse(raw) as SavedNote[]);
       const exam = localStorage.getItem(LS_EXAM);
       if (exam) setExamDate(exam);
+      const draftRaw = localStorage.getItem(LS_DRAFT);
+      if (draftRaw) {
+        const d = JSON.parse(draftRaw) as {
+          title?: string; subject?: string; text?: string; lang?: Lang;
+        };
+        if (d.title) setTitle(d.title.slice(0, MAX_TITLE));
+        if (d.subject) setSubject(d.subject);
+        if (d.text) setText(d.text);
+        if (d.lang === "en" || d.lang === "ur") setLang(d.lang);
+      }
     } catch {
       /* storage unavailable */
     }
+    hydrated.current = true;
   }, []);
+
+  // Persist draft + language so a reload does not lose work.
+  useEffect(() => {
+    if (!hydrated.current) return;
+    try {
+      localStorage.setItem(LS_DRAFT, JSON.stringify({ title, subject, text, lang }));
+    } catch { /* ignore */ }
+  }, [title, subject, text, lang]);
 
   const words = useMemo(() => wordCount(text), [text]);
   const daysLeft = examDate ? daysUntilExam(examDate) : null;
@@ -140,6 +163,7 @@ export default function Home() {
     setFlipped({});
     setTab("summary");
     setJustSaved(false);
+    setSaveMsg("");
   }
 
   function loadSample(i: number) {
@@ -151,9 +175,21 @@ export default function Home() {
   }
 
   function saveNote() {
+    const cleanTitle = (title.trim() || "Untitled chapter").slice(0, MAX_TITLE);
+    const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+    if (library.some((n) => norm(n.title) === norm(cleanTitle) && norm(n.text) === norm(text))) {
+      setSaveMsg(
+        lang === "ur"
+          ? "یہ نوٹس پہلے سے لائبریری میں محفوظ ہیں۔"
+          : "Already in your library — this exact title and notes are saved."
+      );
+      setJustSaved(true);
+      return;
+    }
+    setSaveMsg("");
     const note: SavedNote = {
       id: `${Date.now()}`,
-      title: title.trim() || "Untitled chapter",
+      title: cleanTitle,
       subject,
       text,
       date: new Date().toISOString().slice(0, 10),
@@ -223,8 +259,25 @@ export default function Home() {
           <section className="card p-5 sm:p-6" aria-label={t.notes}>
             <div className="grid gap-3 sm:grid-cols-[1fr_180px]">
               <label className="block">
-                <span className="mb-1 block text-sm font-bold text-stone-700">{t.title}</span>
-                <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Photosynthesis" />
+                <span className="mb-1 flex items-center justify-between text-sm font-bold text-stone-700">
+                  {t.title}
+                  <span className={`text-xs font-semibold ${title.length >= MAX_TITLE ? "text-red-700" : "text-stone-400"}`}>
+                    {title.length}/{MAX_TITLE}
+                  </span>
+                </span>
+                <input
+                  className="input"
+                  value={title}
+                  maxLength={MAX_TITLE}
+                  onChange={(e) => setTitle(e.target.value.slice(0, MAX_TITLE))}
+                  placeholder="e.g. Photosynthesis"
+                  aria-describedby="title-hint"
+                />
+                {title.length >= MAX_TITLE && (
+                  <span id="title-hint" className="mt-1 block text-xs font-semibold text-red-700">
+                    {lang === "ur" ? `عنوان زیادہ سے زیادہ ${MAX_TITLE} حروف کا ہو سکتا ہے۔` : `Title is at the ${MAX_TITLE}-character limit.`}
+                  </span>
+                )}
               </label>
               <label className="block">
                 <span className="mb-1 block text-sm font-bold text-stone-700">{t.subject}</span>
@@ -268,6 +321,11 @@ export default function Home() {
                 </button>
               )}
             </div>
+            {saveMsg && (
+              <p role="status" className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 border border-amber-200">
+                {saveMsg}
+              </p>
+            )}
           </section>
 
           {/* Results */}
