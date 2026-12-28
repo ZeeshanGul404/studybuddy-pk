@@ -11,8 +11,47 @@ const STOPWORDS = new Set(
   ).split(" ")
 );
 
+const URDU_STOPWORDS = new Set(
+  "ہے ہیں کا کی کے کو سے میں اور پر نے بھی نہیں یہ وہ جو کہ تھا تھی تھے ہو ہوتا ہوتی ہوتے کر کے لیے بعد پہلے اگر مگر لیکن کیونکہ اس لیے پھر ابھی وہاں یہاں کہاں کون کوئی کچھ سب ہر ایک دو تین".split(" ")
+);
+
+/** Strip HTML tags, markdown markers and emojis so pasted web/WhatsApp notes split cleanly. */
+export function cleanText(text: string): string {
+  return text
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    // emojis / pictographs / variation selectors / ZWJ
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, " ")
+    // markdown emphasis / headings / blockquotes (keep the words)
+    .replace(/(\*\*|__|`+)/g, "")
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*>[ \t]?/gm, "");
+}
+
 export function wordCount(text: string): number {
-  return text.trim() ? text.trim().split(/\s+/).length : 0;
+  const t = cleanText(text).replace(/^[ \t]*[-*•·▪◦–—][ \t]+/gm, "").trim();
+  return t ? t.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length : 0;
+}
+
+function normalizeSentence(s: string): string {
+  return s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+export function dedupeSentences(sentences: string[]): string[] {
+  const seen = new Set<string>();
+  return sentences.filter((s) => {
+    const key = normalizeSentence(s);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export function validateText(text: string): { error?: string } {
@@ -30,26 +69,74 @@ export function validateText(text: string): { error?: string } {
 
 export function splitSentences(text: string): string[] {
   const DOT = "\u0001"; // placeholder for periods that are NOT sentence ends
-  const protectedText = text
-    .replace(/\s+/g, " ")
-    // decimals: 3.14, 9.8
-    .replace(/(\d)\.(\d)/g, `$1${DOT}$2`)
-    // abbreviations: e.g. i.e. U.S.A. etc.
-    .replace(/\b(e\.g|i\.e|etc|vs|approx|fig|no|st|mt)\./gi, (m) => m.replace(/\./g, DOT))
-    // titles before names: Dr. Mr. Mrs. Ms. Prof. Sr. Jr. Hon. Rev. Gen. Col.
-    .replace(/\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|Hon|Rev|Gen|Col|Capt|Lt|Sgt)\./g, `$1${DOT}`)
-    // initials: A. K. Fazlul Huq / J. R. R. Tolkien — single capital + period
-    .replace(/\b([A-Z])\.(?=\s*[A-Z])/g, `$1${DOT}`);
-  return protectedText
-    .split(/(?<=[.!?])\s+(?=[A-Z0-9"“(])/)
-    .map((s) => s.split(DOT).join(".").trim())
-    .filter((s) => s.length >= 20 && /[a-zA-Z]/.test(s));
+  // Line breaks / bullet lines are sentence boundaries: students paste
+  // bullet notes with no full stops. Short or lowercase continuation lines
+  // are joined to the previous line (wrapped paragraphs).
+  const rawLines = cleanText(text).split(/\r?\n+/);
+  const segments: string[] = [];
+  for (const raw of rawLines) {
+    const isBullet = /^[ \t]*(?:[-*•·▪◦–—]|\d{1,3}[.)])[ \t]+/.test(raw);
+    const line = raw.replace(/^[ \t]*(?:[-*•·▪◦–—]|\d{1,3}[.)])[ \t]+/, "").trim();
+    if (!line) continue;
+    const prev = segments[segments.length - 1];
+    const prevEndsSentence = prev ? /[.!?۔؟]["”')\]]?$/.test(prev) : true;
+    if (
+      prev &&
+      !isBullet &&
+      !prevEndsSentence &&
+      (line.length < 25 || /^[a-z,;:)]/.test(line))
+    ) {
+      segments[segments.length - 1] = `${prev} ${line}`;
+    } else {
+      segments.push(line);
+    }
+  }
+  const out: string[] = [];
+  for (const segment of segments) {
+    const protectedText = segment
+      .replace(/\s+/g, " ")
+      // decimals: 3.14, 9.8
+      .replace(/(\d)\.(\d)/g, `$1${DOT}$2`)
+      // abbreviations: e.g. i.e. U.S.A. etc.
+      .replace(/\b(e\.g|i\.e|etc|vs|approx|fig|no|st|mt)\./gi, (m) => m.replace(/\./g, DOT))
+      // titles before names: Dr. Mr. Mrs. Ms. Prof. Sr. Jr. Hon. Rev. Gen. Col.
+      .replace(/\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|Hon|Rev|Gen|Col|Capt|Lt|Sgt)\./g, `$1${DOT}`)
+      // initials: A. K. Fazlul Huq / J. R. R. Tolkien — single capital + period
+      .replace(/\b([A-Z])\.(?=\s*[A-Z])/g, `$1${DOT}`);
+    // Latin terminators . ! ? and Urdu terminators ۔ (full stop) ؟ (question)
+    for (const part of protectedText.split(/(?<=[.!?۔؟])\s+/)) {
+      const s = part.split(DOT).join(".").trim();
+      if (s.length >= 12 && /\p{L}/u.test(s)) out.push(s);
+    }
+  }
+  return out;
+}
+
+const URDU_LETTERS = '\\u0621-\\u064A\\u066E-\\u06D3\\u06FA-\\u06FC\\u06FF';
+const WORD_RE = new RegExp(`[A-Za-z][A-Za-z'-]{2,}|[${URDU_LETTERS}]{3,}`, 'g');
+const URDU_WORD_RE = new RegExp(`^[${URDU_LETTERS}]+$`);
+
+function isStopword(w: string): boolean {
+  return STOPWORDS.has(w) || URDU_STOPWORDS.has(w);
 }
 
 function tokens(text: string): string[] {
-  return (text.toLowerCase().match(/[a-z][a-z'-]{2,}/g) ?? []).filter(
-    (w) => !STOPWORDS.has(w)
+  return (cleanText(text).toLowerCase().match(WORD_RE) ?? []).filter(
+    (w) => !isStopword(w)
   );
+}
+
+/** Count occurrences of a keyword in a sentence (works for Urdu too, where \b fails). */
+function countOccurrences(sentence: string, key: string): number {
+  if (URDU_WORD_RE.test(key)) {
+    return sentence.split(key).length - 1;
+  }
+  return (sentence.match(new RegExp(`\\b${escapeRegExp(key)}\\b`, "gi")) ?? []).length;
+}
+
+function blankKeyword(sentence: string, key: string): string {
+  if (URDU_WORD_RE.test(key)) return sentence.replace(key, "______");
+  return sentence.replace(new RegExp(`\\b${escapeRegExp(key)}\\b`, "i"), "______");
 }
 
 export interface Keyword {
@@ -63,9 +150,9 @@ export function extractKeywords(text: string, limit = 12): Keyword[] {
   const sentences = splitSentences(text);
   const freq = new Map<string, number>();
   const display = new Map<string, string>();
-  for (const raw of text.match(/[A-Za-z][A-Za-z'-]{2,}/g) ?? []) {
+  for (const raw of cleanText(text).match(WORD_RE) ?? []) {
     const key = raw.toLowerCase();
-    if (STOPWORDS.has(key) || key.length < 4) continue;
+    if (isStopword(key) || key.length < (URDU_WORD_RE.test(key) ? 3 : 4)) continue;
     freq.set(key, (freq.get(key) ?? 0) + 1);
     if (!display.has(key)) display.set(key, raw);
   }
@@ -84,7 +171,7 @@ export function extractKeywords(text: string, limit = 12): Keyword[] {
     // avoid near-duplicates like "photosynthesis" / "photosynthetic"
     if (out.some((k) => k.key.startsWith(key.slice(0, 7)) || key.startsWith(k.key.slice(0, 7)))) continue;
     const context =
-      sentences.find((s) => new RegExp(`\\b${escapeRegExp(key)}\\b`, "i").test(s)) ?? "";
+      sentences.find((s) => countOccurrences(s, key) > 0) ?? "";
     if (!context) continue;
     out.push({ term: display.get(key) ?? key, key, count, context });
   }
@@ -97,7 +184,7 @@ function escapeRegExp(s: string): string {
 
 /** Extractive summary: score sentences by keyword weight + position, keep original order. */
 export function summarize(text: string, maxSentences = 5): string[] {
-  const sentences = splitSentences(text);
+  const sentences = dedupeSentences(splitSentences(text));
   if (sentences.length <= maxSentences) return sentences;
   const keywords = extractKeywords(text, 20);
   const weight = new Map(keywords.map((k) => [k.key, k.count]));
@@ -180,25 +267,27 @@ export function makeQuiz(
 ): QuizQuestion[] {
   const keywords = extractKeywords(text, 24);
   if (keywords.length < 5) return [];
-  const sentences = splitSentences(text);
+  const sentences = dedupeSentences(splitSentences(text));
   const questions: QuizQuestion[] = [];
   const usedSentences = new Set<string>();
+  const usedStems = new Set<string>();
 
   for (const kw of shuffle(keywords, rng)) {
     if (questions.length >= count) break;
     // Pick a sentence where the keyword occurs EXACTLY once, so the question
     // has a single blank and the answer is not revealed elsewhere in the stem.
-    const occurrences = (s: string) =>
-      (s.match(new RegExp(`\\b${escapeRegExp(kw.key)}\\b`, "gi")) ?? []).length;
     const sentence =
       [kw.context, ...sentences].find(
-        (s) => s && !usedSentences.has(s) && occurrences(s) === 1
+        (s) =>
+          s &&
+          !usedSentences.has(normalizeSentence(s)) &&
+          countOccurrences(s, kw.key) === 1
       ) ?? "";
     if (!sentence) continue;
     // distractors: other keywords (never stopwords — keywords are pre-filtered),
     // prefer similar length so the answer is not obvious
     const pool = keywords
-      .filter((k) => k.key !== kw.key && !STOPWORDS.has(k.key))
+      .filter((k) => k.key !== kw.key && !isStopword(k.key))
       .sort(
         (a, b) =>
           Math.abs(a.key.length - kw.key.length) - Math.abs(b.key.length - kw.key.length)
@@ -215,12 +304,11 @@ export function makeQuiz(
     }
     if (distractors.length < 3) continue;
     const options = shuffle([kw.term, ...distractors], rng);
-    const question = sentence.replace(
-      new RegExp(`\\b${escapeRegExp(kw.key)}\\b`, "i"),
-      "______"
-    );
-    // safety: exactly one blank, answer present exactly once in options
+    const question = blankKeyword(sentence, kw.key);
+    // safety: exactly one blank, answer present exactly once in options,
+    // and no duplicate stems (repeated-sentence notes)
     if ((question.match(/______/g) ?? []).length !== 1) continue;
+    if (usedStems.has(normalizeSentence(question))) continue;
     if (options.filter((o) => o.toLowerCase() === kw.key).length !== 1) continue;
     questions.push({
       question,
@@ -229,7 +317,8 @@ export function makeQuiz(
       explanation: sentence,
       term: kw.term,
     });
-    usedSentences.add(sentence);
+    usedSentences.add(normalizeSentence(sentence));
+    usedStems.add(normalizeSentence(question));
   }
   return questions;
 }
