@@ -2,7 +2,7 @@
 
 Turn your chapter notes into a **summary, key points, flashcards and an MCQ quiz** — built for Pakistani Intermediate and board students.
 
-**Live demo:** TODO: add Vercel URL after deploying.
+**Live demo:** https://studybuddy-pk.vercel.app
 
 > Built for **Cosmo Hacks 2026** (theme: Tech for Student & Community Life).
 
