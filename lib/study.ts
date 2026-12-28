@@ -7,7 +7,7 @@ export const MAX_CHARS = 30000;
 
 const STOPWORDS = new Set(
   (
-    "the a an and or but if then else when while of at by for with about against between into through during before after above below to from up down in out on off over under again further once here there all any both each few more most other some such no nor not only own same so than too very can will just should now is are was were be been being have has had having do does did doing would shall may might must i you he she it we they them his her its our their this that these those am as also which who whom what where why how because until per via within without upon among along across behind beyond plus except however therefore thus hence although though since unless whereas whether either neither both one two first second also often many much every"
+    "the a an and or but if then else when while of at by for with about against between into through during before after above below to from up down in out on off over under again further once here there all any both each few more most other some such no nor not only own same so than too very can will just should now is are was were be been being have has had having do does did doing would shall may might must i you he she it we they them his her its our their this that these those am as also which who whom what where why how because until per via within without upon among along across behind beyond plus except however therefore thus hence although though since unless whereas whether either neither both one two first second often many much every generally increases decreases increase decrease increasing decreasing example becomes become became equals equal divided divide march using used uses called known given taken made makes making shows shown describes described refers referred means meant includes including contains containing consists following usually normally mainly mostly already still rather quite almost nearly really actually basically simply called named termed written squared negative january february march april may june july august september october november december mein hai hain tha thi thay par aur ke ka ki ko se ne bhi nahi kar karta karti hota hoti jab tab ye woh jo kya kyun kaise liye baad pehle agar magar lekin kyunki isliye phir abhi wahan yahan kahan kaun koi kuch sab har"
   ).split(" ")
 );
 
@@ -29,10 +29,20 @@ export function validateText(text: string): { error?: string } {
 }
 
 export function splitSentences(text: string): string[] {
-  return text
+  const DOT = "\u0001"; // placeholder for periods that are NOT sentence ends
+  const protectedText = text
     .replace(/\s+/g, " ")
+    // decimals: 3.14, 9.8
+    .replace(/(\d)\.(\d)/g, `$1${DOT}$2`)
+    // abbreviations: e.g. i.e. U.S.A. etc.
+    .replace(/\b(e\.g|i\.e|etc|vs|approx|fig|no|st|mt)\./gi, (m) => m.replace(/\./g, DOT))
+    // titles before names: Dr. Mr. Mrs. Ms. Prof. Sr. Jr. Hon. Rev. Gen. Col.
+    .replace(/\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|Hon|Rev|Gen|Col|Capt|Lt|Sgt)\./g, `$1${DOT}`)
+    // initials: A. K. Fazlul Huq / J. R. R. Tolkien — single capital + period
+    .replace(/\b([A-Z])\.(?=\s*[A-Z])/g, `$1${DOT}`);
+  return protectedText
     .split(/(?<=[.!?])\s+(?=[A-Z0-9"“(])/)
-    .map((s) => s.trim())
+    .map((s) => s.split(DOT).join(".").trim())
     .filter((s) => s.length >= 20 && /[a-zA-Z]/.test(s));
 }
 
@@ -99,6 +109,33 @@ export function summarize(text: string, maxSentences = 5): string[] {
     const lengthPenalty = s.length > 320 ? 2 : 0;
     return { s, i, score: density + positionBonus - lengthPenalty };
   });
+  // Long notes: distribute picks across beginning/middle/end thirds so the
+  // summary covers the whole chapter, not one top-scored cluster.
+  if (sentences.length >= 9 && maxSentences >= 3) {
+    const third = Math.ceil(sentences.length / 3);
+    const buckets = [0, 1, 2].map((b) =>
+      scored.filter((x) => x.i >= b * third && x.i < (b + 1) * third)
+    );
+    const quotas = [0, 1, 2].map((b) =>
+      Math.floor(maxSentences / 3) + (b < maxSentences % 3 ? 1 : 0)
+    );
+    const picked: typeof scored = [];
+    buckets.forEach((bucket, b) => {
+      picked.push(
+        ...[...bucket].sort((a, z) => z.score - a.score).slice(0, quotas[b])
+      );
+    });
+    // top up if a bucket was short
+    if (picked.length < maxSentences) {
+      const rest = scored
+        .filter((x) => !picked.includes(x))
+        .sort((a, b) => b.score - a.score);
+      picked.push(...rest.slice(0, maxSentences - picked.length));
+    }
+    return picked
+      .sort((a, b) => a.i - b.i)
+      .map((x) => x.s);
+  }
   return scored
     .sort((a, b) => b.score - a.score)
     .slice(0, maxSentences)
@@ -143,28 +180,50 @@ export function makeQuiz(
 ): QuizQuestion[] {
   const keywords = extractKeywords(text, 24);
   if (keywords.length < 5) return [];
+  const sentences = splitSentences(text);
   const questions: QuizQuestion[] = [];
   const usedSentences = new Set<string>();
 
   for (const kw of shuffle(keywords, rng)) {
     if (questions.length >= count) break;
-    const sentence = kw.context;
-    if (!sentence || usedSentences.has(sentence)) continue;
-    const pattern = new RegExp(`\\b${escapeRegExp(kw.key)}\\b`, "gi");
-    if (!pattern.test(sentence)) continue;
-    // distractors: other keywords, prefer similar length so it is not obvious
+    // Pick a sentence where the keyword occurs EXACTLY once, so the question
+    // has a single blank and the answer is not revealed elsewhere in the stem.
+    const occurrences = (s: string) =>
+      (s.match(new RegExp(`\\b${escapeRegExp(kw.key)}\\b`, "gi")) ?? []).length;
+    const sentence =
+      [kw.context, ...sentences].find(
+        (s) => s && !usedSentences.has(s) && occurrences(s) === 1
+      ) ?? "";
+    if (!sentence) continue;
+    // distractors: other keywords (never stopwords — keywords are pre-filtered),
+    // prefer similar length so the answer is not obvious
     const pool = keywords
-      .filter((k) => k.key !== kw.key)
+      .filter((k) => k.key !== kw.key && !STOPWORDS.has(k.key))
       .sort(
         (a, b) =>
           Math.abs(a.key.length - kw.key.length) - Math.abs(b.key.length - kw.key.length)
       )
       .slice(0, 8);
     if (pool.length < 3) continue;
-    const distractors = shuffle(pool, rng).slice(0, 3).map((k) => k.term);
+    const seen = new Set([kw.key]);
+    const distractors: string[] = [];
+    for (const k of shuffle(pool, rng)) {
+      if (seen.has(k.key)) continue;
+      seen.add(k.key);
+      distractors.push(k.term);
+      if (distractors.length === 3) break;
+    }
+    if (distractors.length < 3) continue;
     const options = shuffle([kw.term, ...distractors], rng);
+    const question = sentence.replace(
+      new RegExp(`\\b${escapeRegExp(kw.key)}\\b`, "i"),
+      "______"
+    );
+    // safety: exactly one blank, answer present exactly once in options
+    if ((question.match(/______/g) ?? []).length !== 1) continue;
+    if (options.filter((o) => o.toLowerCase() === kw.key).length !== 1) continue;
     questions.push({
-      question: sentence.replace(pattern, "______"),
+      question,
       options,
       answerIndex: options.indexOf(kw.term),
       explanation: sentence,
